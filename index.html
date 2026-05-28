@@ -1,0 +1,993 @@
+<!DOCTYPE html>
+<html lang="sv">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>Ny Trädgård</title>
+<script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:'Segoe UI',sans-serif;background:#f4f7f4;color:#1a2e1a}
+button{cursor:pointer;font-family:inherit}
+input,select,textarea{font-family:inherit;font-size:14px}
+::-webkit-scrollbar{width:5px;height:5px}
+::-webkit-scrollbar-thumb{background:#cdd8cd;border-radius:3px}
+.card-hover:hover{box-shadow:0 2px 12px rgba(45,106,45,.1);transform:translateY(-1px);transition:all .15s}
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script>
+const h = React.createElement;
+const {useState,useEffect,useMemo} = React;
+
+// ── Constants ────────────────────────────────────────────────────────────────
+const COMPANY = {
+  name:"Ny Tr\u00e4dg\u00e5rd", owner:"Alexander \u00d6rbom",
+  org:"556XXX-XXXX", address:"Sommarvagen 1, Stocksund",
+  phone:"+46 76 223 37 11", email:"orbomalexander@gmail.com", bankgiro:"XXX-XXXX"
+};
+const G = {
+  bg:"#f4f7f4", card:"#fff", border:"#dde8dd", text:"#1a2e1a",
+  muted:"#6b7c6b", accent:"#2d6a2d", light:"#e8f2e8", danger:"#dc2626",
+  warn:"#d97706", info:"#2563eb"
+};
+const STATUS = {
+  draft:    {label:"Utkast",    color:"#64748b"},
+  sent:     {label:"Skickad",   color:"#d97706"},
+  invoiced: {label:"Fakturerad",color:"#2563eb"},
+  paid:     {label:"Betald",    color:"#16a34a"},
+  unclear:  {label:"Oklar",     color:"#dc2626"}
+};
+const LEAD_STATUS = {
+  new:       {label:"Ny",        color:"#2563eb"},
+  contacted: {label:"Kontaktad", color:"#d97706"},
+  quoted:    {label:"Offertad",  color:"#9333ea"},
+  won:       {label:"Vunnen",    color:"#16a34a"},
+  lost:      {label:"F\u00f6rlorad",color:"#dc2626"}
+};
+const SERVICE_TEMPLATES = [
+  {name:"H\u00f6gtryckstv\u00e4tt uppfart",unit:"m²",pricePerUnit:65,labourPct:0.8},
+  {name:"H\u00f6gtryckstv\u00e4tt fasad",unit:"m²",pricePerUnit:70,labourPct:0.8},
+  {name:"Gr\u00e4sklippning",unit:"m²",pricePerUnit:1.1,labourPct:1.0},
+  {name:"H\u00e4ckklippning",unit:"m",pricePerUnit:45,labourPct:1.0},
+  {name:"Takrensg\u00f6ring",unit:"m²",pricePerUnit:80,labourPct:0.8},
+  {name:"Ogr\u00e4srensning",unit:"tim",pricePerUnit:450,labourPct:1.0},
+  {name:"Buskar/Tr\u00e4d",unit:"tim",pricePerUnit:480,labourPct:1.0},
+  {name:"Sn\u00f6skottning",unit:"tim",pricePerUnit:400,labourPct:1.0},
+  {name:"Plantering",unit:"tim",pricePerUnit:460,labourPct:0.9}
+];
+const EXPENSE_CATS = ["Br\u00e4nsle","Material","Verktyg & maskiner","F\u00f6rs\u00e4kring","Marknadsf\u00f6ring","Telefon/IT","\u00d6vrigt"];
+
+// ── Helpers ──────────────────────────────────────────────────────────────────
+const kr = n => new Intl.NumberFormat("sv-SE",{style:"currency",currency:"SEK",maximumFractionDigits:0}).format(n||0);
+const ds = d => { try{return d?new Date(d).toLocaleDateString("sv-SE"):"-";}catch(ex){return "-";} };
+const calcRot = n => Math.round((n||0)*0.3);
+const calcMoms = n => Math.round((n||0)*0.25);
+const newId = arr => arr.length ? Math.max(...arr.map(x=>x.id))+1 : 1;
+const newInvNo = jobs => {
+  const nums = jobs.filter(j=>j.invoiceNo).map(j=>parseInt(j.invoiceNo.split("-").pop())||0);
+  return "F-"+new Date().getFullYear()+"-"+String((nums.length?Math.max(...nums):0)+1).padStart(3,"0");
+};
+const today = () => new Date().toISOString().slice(0,10);
+const daysUntil = d => { if(!d)return null; const diff=new Date(d)-new Date(); return Math.ceil(diff/86400000); };
+
+const inp = {width:"100%",background:"#fff",border:"1px solid #dde8dd",borderRadius:7,color:"#1a2e1a",padding:"9px 12px",outline:"none",boxSizing:"border-box"};
+
+// ── PDF ──────────────────────────────────────────────────────────────────────
+async function makePDF(job, client, isReceipt) {
+  if(!window.jspdf){
+    await new Promise((res,rej)=>{
+      const s=document.createElement("script");
+      s.src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js";
+      s.onload=res; s.onerror=rej; document.head.appendChild(s);
+    });
+  }
+  const doc=new window.jspdf.jsPDF({unit:"mm",format:"a4"});
+  const W=210;
+  const net=(job.labourCost||0)+(job.materialCost||0);
+  const moms=calcMoms(net), rot=job.rotClaimed?calcRot(job.labourCost):0;
+  const total=net+moms-rot;
+  const due=job.date?new Date(new Date(job.date).getTime()+30*86400000).toISOString().slice(0,10):"";
+
+  doc.setFillColor(45,106,45); doc.rect(0,0,W,30,"F");
+  doc.setTextColor(255,255,255); doc.setFont("helvetica","bold"); doc.setFontSize(20);
+  doc.text(COMPANY.name,14,13);
+  doc.setFont("helvetica","normal"); doc.setFontSize(8); doc.setTextColor(200,230,200);
+  doc.text(COMPANY.address+"   "+COMPANY.phone+"   "+COMPANY.email,14,21);
+  doc.text("Org.nr "+COMPANY.org+"   Bankgiro: "+COMPANY.bankgiro,14,27);
+  doc.setFont("helvetica","bold"); doc.setFontSize(16); doc.setTextColor(255,255,255);
+  doc.text(isReceipt?"KVITTO":"FAKTURA",W-14,13,{align:"right"});
+  doc.setFont("helvetica","normal"); doc.setFontSize(9); doc.setTextColor(200,230,200);
+  doc.text(job.invoiceNo||"UTKAST",W-14,21,{align:"right"});
+  doc.text(ds(job.date),W-14,27,{align:"right"});
+
+  doc.setFillColor(232,242,232); doc.roundedRect(12,36,88,26,2,2,"F");
+  doc.setFont("helvetica","bold"); doc.setFontSize(7); doc.setTextColor(107,124,107);
+  doc.text(isReceipt?"KUND":"FAKTURERAS TILL",16,43);
+  doc.setFont("helvetica","bold"); doc.setFontSize(10); doc.setTextColor(26,46,26);
+  doc.text(client?client.name:"-",16,50);
+  doc.setFont("helvetica","normal"); doc.setFontSize(8); doc.setTextColor(107,124,107);
+  if(client&&client.address) doc.text(client.address,16,56);
+  if(client&&client.personalNo) doc.text("PNR: "+client.personalNo,16,62);
+
+  doc.setFillColor(232,242,232); doc.roundedRect(106,36,92,26,2,2,"F");
+  doc.setFont("helvetica","bold"); doc.setFontSize(7); doc.setTextColor(107,124,107);
+  doc.text("FAKTURAINFORMATION",110,43);
+  const info=[["Nr:",job.invoiceNo||"UTKAST"],["Datum:",ds(job.date)]];
+  if(!isReceipt) info.push(["F\u00f6rfallodatum:",ds(due)]);
+  info.push(["Bankgiro:",COMPANY.bankgiro]);
+  info.forEach((r,i)=>{
+    doc.setFont("helvetica","normal"); doc.setFontSize(8.5); doc.setTextColor(107,124,107);
+    doc.text(r[0],110,50+i*6);
+    doc.setFont("helvetica","bold"); doc.setTextColor(26,46,26);
+    doc.text(r[1],196,50+i*6,{align:"right"});
+  });
+
+  doc.setFillColor(232,242,232); doc.roundedRect(12,68,186,12,2,2,"F");
+  doc.setFont("helvetica","bold"); doc.setFontSize(7); doc.setTextColor(107,124,107); doc.text("TJ\u00c4NST",16,74);
+  doc.setFont("helvetica","normal"); doc.setFontSize(10); doc.setTextColor(26,46,26);
+  doc.text(job.description||"",50,74,{maxWidth:148});
+  if(job.hours>0){doc.setFontSize(8); doc.setTextColor(107,124,107); doc.text(job.hours+" h",196,74,{align:"right"});}
+
+  const ty=86;
+  doc.setFillColor(45,106,45); doc.rect(12,ty,186,8,"F");
+  doc.setFont("helvetica","bold"); doc.setFontSize(8); doc.setTextColor(255,255,255);
+  doc.text("BESKRIVNING",16,ty+5.5); doc.text("TYP",115,ty+5.5); doc.text("BELOPP exkl moms",196,ty+5.5,{align:"right"});
+
+  const rows=[];
+  if(job.labourCost>0) rows.push([job.description,"Arbete"+(job.rotClaimed?" (ROT)":""),kr(job.labourCost)]);
+  if(job.materialCost>0) rows.push(["Material","Material",kr(job.materialCost)]);
+  if(!rows.length) rows.push([job.description||"Tj\u00e4nst","Arbete","0 kr"]);
+  rows.forEach((r,i)=>{
+    const ry=ty+8+i*9;
+    doc.setFillColor(i%2?248:255,i%2?251:255,i%2?248:255);
+    doc.rect(12,ry,186,9,"F");
+    doc.setDrawColor(220,232,220); doc.setLineWidth(0.3); doc.line(12,ry+9,198,ry+9);
+    doc.setFont("helvetica","normal"); doc.setFontSize(9); doc.setTextColor(26,46,26);
+    doc.text(r[0],16,ry+6,{maxWidth:88});
+    doc.setTextColor(107,124,107); doc.setFontSize(8); doc.text(r[1],115,ry+6);
+    doc.setFont("helvetica","bold"); doc.setTextColor(26,46,26); doc.text(r[2],196,ry+6,{align:"right"});
+  });
+
+  let sy=ty+8+rows.length*9+8;
+  [["Netto:",kr(net),false],["Moms 25%:",kr(moms),false],...(job.rotClaimed?[["ROT-avdrag (30%):","- "+kr(rot),true]]:[])].forEach(t=>{
+    doc.setFont("helvetica","normal"); doc.setFontSize(9); doc.setTextColor(107,124,107); doc.text(t[0],138,sy);
+    doc.setFont("helvetica","bold"); doc.setTextColor(t[2]?22:26,t[2]?163:46,t[2]?74:26); doc.text(t[1],196,sy,{align:"right"}); sy+=7;
+  });
+  sy+=2;
+  doc.setDrawColor(45,106,45); doc.setLineWidth(0.8); doc.line(128,sy,198,sy); sy+=7;
+  doc.setFont("helvetica","bold"); doc.setFontSize(12); doc.setTextColor(26,46,26);
+  doc.text(isReceipt?"Betalt:":"Att betala:",138,sy);
+  doc.setFontSize(15); doc.setTextColor(45,106,45); doc.text(kr(total),196,sy,{align:"right"});
+
+  if(job.rotClaimed){sy+=12; doc.setFillColor(240,253,244); doc.roundedRect(12,sy,186,8,2,2,"F"); doc.setFont("helvetica","normal"); doc.setFontSize(8); doc.setTextColor(21,128,61); doc.text("ROT-avdrag "+kr(rot)+" dras direkt. Vi ans\u00f6ker om utbetalning fr\u00e5n Skatteverket.",16,sy+5);}
+  if(isReceipt){sy+=12; doc.setFillColor(240,253,244); doc.roundedRect(12,sy,186,8,2,2,"F"); doc.setFont("helvetica","bold"); doc.setFontSize(9); doc.setTextColor(21,128,61); doc.text("Betalning mottagen - Tack f\u00f6r att du valde "+COMPANY.name+"!",W/2,sy+5.5,{align:"center"});}
+
+  doc.setFillColor(45,106,45); doc.rect(0,282,W,15,"F");
+  doc.setFont("helvetica","normal"); doc.setFontSize(7.5); doc.setTextColor(255,255,255);
+  doc.text(COMPANY.name+"  |  "+COMPANY.address+"  |  "+COMPANY.phone+"  |  "+COMPANY.email,W/2,291,{align:"center"});
+  doc.save((isReceipt?"Kvitto":"Faktura")+"_"+(job.invoiceNo||"utkast")+"_"+((client?client.name:"kund").replace(/\s+/g,"_"))+".pdf");
+}
+
+// ── UI Atoms ─────────────────────────────────────────────────────────────────
+function Tag({status,map}){
+  const m=map||STATUS, c=m[status]||{label:status,color:G.muted};
+  return h("span",{style:{fontSize:10,fontWeight:700,letterSpacing:"0.07em",textTransform:"uppercase",color:c.color,background:c.color+"18",border:"1px solid "+c.color+"35",borderRadius:4,padding:"2px 7px",whiteSpace:"nowrap"}},c.label);
+}
+
+function Btn({children,onClick,v,sm,full,disabled,danger,style:s}){
+  const vs={
+    primary:{bg:G.accent,fg:"#fff",bd:"none"},
+    ghost:{bg:"transparent",fg:G.muted,bd:"1px solid "+G.border},
+    outline:{bg:"transparent",fg:G.accent,bd:"1px solid "+G.accent},
+    success:{bg:"#16a34a",fg:"#fff",bd:"none"},
+    danger:{bg:G.danger,fg:"#fff",bd:"none"},
+    warn:{bg:G.warn,fg:"#fff",bd:"none"}
+  };
+  const st=vs[v||"primary"]||vs.primary;
+  return h("button",{onClick,disabled,style:Object.assign({background:st.bg,color:st.fg,border:st.bd,borderRadius:7,fontWeight:700,cursor:disabled?"not-allowed":"pointer",padding:sm?"5px 12px":"8px 18px",fontSize:sm?12:13,opacity:disabled?0.5:1,width:full?"100%":undefined,whiteSpace:"nowrap",transition:"opacity .15s"},s)},children);
+}
+
+function Card({children,style:s,className}){
+  return h("div",{className,style:Object.assign({background:G.card,border:"1px solid "+G.border,borderRadius:10,padding:18},s)},children);
+}
+
+function Fld({label,children,span2,note}){
+  return h("div",{style:{gridColumn:span2?"1/-1":undefined,marginBottom:12}},
+    h("div",{style:{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:4}},
+      h("div",{style:{fontSize:10,fontWeight:700,letterSpacing:"0.08em",textTransform:"uppercase",color:G.muted}},label),
+      note&&h("div",{style:{fontSize:10,color:G.accent}},note)
+    ),
+    children
+  );
+}
+
+function Modal({title,onClose,children,wide,full}){
+  return h("div",{style:{position:"fixed",inset:0,background:"rgba(0,0,0,.45)",zIndex:999,display:"flex",alignItems:"center",justifyContent:"center",padding:16},onClick:ev=>{if(ev.target===ev.currentTarget)onClose();}},
+    h("div",{style:{background:G.card,borderRadius:14,padding:24,width:"100%",maxWidth:full?960:wide?700:520,maxHeight:"92vh",overflow:"auto",boxShadow:"0 24px 60px rgba(0,0,0,.2)"}},
+      h("div",{style:{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:20}},
+        h("div",{style:{fontSize:17,fontWeight:800}},title),
+        h("button",{onClick:onClose,style:{background:"none",border:"none",fontSize:24,color:G.muted,cursor:"pointer",lineHeight:1}},"\u00d7")
+      ),
+      children
+    )
+  );
+}
+
+function ConfirmModal({msg,onConfirm,onClose}){
+  return h(Modal,{title:"Bekr\u00e4fta",onClose},
+    h("p",{style:{marginBottom:20,color:G.text,fontSize:14}},msg),
+    h("div",{style:{display:"flex",gap:8,justifyContent:"flex-end"}},
+      h(Btn,{v:"ghost",onClick:onClose},"Avbryt"),
+      h(Btn,{v:"danger",onClick:()=>{onConfirm();onClose();}},"Ta bort")
+    )
+  );
+}
+
+function Toggle({on,onClick,label,sub}){
+  return h("div",{onClick,style:{display:"flex",alignItems:"center",gap:12,background:G.light,borderRadius:8,padding:"10px 14px",cursor:"pointer"}},
+    h("div",{style:{width:38,height:22,borderRadius:11,background:on?G.accent:G.border,position:"relative",flexShrink:0,transition:"background .2s"}},
+      h("div",{style:{position:"absolute",top:3,left:on?18:3,width:16,height:16,borderRadius:"50%",background:"#fff",transition:"left .2s"}})
+    ),
+    h("div",{},h("div",{style:{fontWeight:700,fontSize:13}},label),sub&&h("div",{style:{fontSize:11,color:G.muted}},sub))
+  );
+}
+
+// ── Price Calculator ──────────────────────────────────────────────────────────
+function PriceCalc({onUse}){
+  const [tmpl,setTmpl]=useState(0);
+  const [qty,setQty]=useState("");
+  const t=SERVICE_TEMPLATES[tmpl];
+  const q=parseFloat(qty)||0;
+  const total=Math.round(q*t.pricePerUnit);
+  const labour=Math.round(total*t.labourPct);
+  const material=total-labour;
+  return h("div",{style:{background:G.light,borderRadius:8,padding:14,marginBottom:14}},
+    h("div",{style:{fontSize:11,fontWeight:700,color:G.accent,textTransform:"uppercase",letterSpacing:"0.08em",marginBottom:10}},"Priskalky lator"),
+    h("div",{style:{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8,marginBottom:8}},
+      h("div",{},
+        h("div",{style:{fontSize:10,color:G.muted,marginBottom:4}},"Tj\u00e4nst"),
+        h("select",{value:tmpl,onChange:ev=>setTmpl(parseInt(ev.target.value)),style:{...inp,fontSize:13}},
+          SERVICE_TEMPLATES.map((t,i)=>h("option",{key:i,value:i},t.name))
+        )
+      ),
+      h("div",{},
+        h("div",{style:{fontSize:10,color:G.muted,marginBottom:4}},t.unit),
+        h("input",{type:"number",value:qty,onChange:ev=>setQty(ev.target.value),placeholder:"0",style:{...inp,fontSize:13}})
+      )
+    ),
+    q>0&&h("div",{style:{display:"flex",alignItems:"center",justifyContent:"space-between",flexWrap:"wrap",gap:8}},
+      h("div",{style:{fontSize:13,color:G.text}},
+        "Pris: ",h("strong",{},kr(total)),
+        " (Arbete: "+kr(labour)+", Material: "+kr(material)+")"
+      ),
+      h(Btn,{sm:true,onClick:()=>onUse({desc:t.name+" ("+qty+" "+t.unit+")",labour,material})},"Fyll i \u2192")
+    )
+  );
+}
+
+// ── Job Form ──────────────────────────────────────────────────────────────────
+function JobForm({clients,jobs,initial,onSave,onClose}){
+  const blank={clientId:clients[0]?clients[0].id:"",date:today(),description:"",labourCost:"",materialCost:"",hours:"",status:"draft",rotClaimed:false,notes:"",revisit:"",recurring:""};
+  const [f,setF]=useState(initial||blank);
+  const [showCalc,setShowCalc]=useState(!initial);
+  const set=(k,v)=>setF(p=>({...p,[k]:v}));
+  const lab=parseFloat(f.labourCost)||0, mat=parseFloat(f.materialCost)||0;
+  const net=lab+mat, rot=f.rotClaimed?calcRot(lab):0;
+
+  return h(Modal,{title:initial?"Redigera uppdrag":"Nytt uppdrag",onClose},
+    showCalc&&h(PriceCalc,{onUse:({desc,labour,material})=>{set("description",desc);set("labourCost",String(labour));set("materialCost",String(material));setShowCalc(false);}}),
+    !showCalc&&h("div",{style:{textAlign:"right",marginBottom:10}},
+      h(Btn,{sm:true,v:"ghost",onClick:()=>setShowCalc(true)},"Priskalkylator")
+    ),
+    h("div",{style:{display:"grid",gridTemplateColumns:"1fr 1fr",gap:"0 14px"}},
+      h(Fld,{label:"Kund",span2},h("select",{value:f.clientId,onChange:ev=>set("clientId",parseInt(ev.target.value)),style:inp},
+        clients.length===0&&h("option",{value:""},"L\u00e4gg till kund f\u00f6rst"),
+        ...clients.map(c=>h("option",{key:c.id,value:c.id},c.name))
+      )),
+      h(Fld,{label:"Datum"},h("input",{type:"date",value:f.date,onChange:ev=>set("date",ev.target.value),style:inp})),
+      h(Fld,{label:"Status"},h("select",{value:f.status,onChange:ev=>set("status",ev.target.value),style:inp},
+        ...Object.entries(STATUS).map(([k,v])=>h("option",{key:k,value:k},v.label))
+      )),
+      h(Fld,{label:"Beskrivning av tj\u00e4nst",span2},h("input",{value:f.description,onChange:ev=>set("description",ev.target.value),placeholder:"T.ex. H\u00f6gtryckstv\u00e4tt 80 m\u00b2 uppfart",style:inp})),
+      h(Fld,{label:"Arbetskostnad kr (exkl moms)"},h("input",{type:"number",value:f.labourCost,onChange:ev=>set("labourCost",ev.target.value),placeholder:"0",style:inp})),
+      h(Fld,{label:"Material kr (exkl moms)"},h("input",{type:"number",value:f.materialCost,onChange:ev=>set("materialCost",ev.target.value),placeholder:"0",style:inp})),
+      h(Fld,{label:"Timmar"},h("input",{type:"number",value:f.hours,onChange:ev=>set("hours",ev.target.value),placeholder:"0",style:inp})),
+      h(Fld,{label:"\u00c5terbes\u00f6k (datum)"},h("input",{type:"date",value:f.revisit,onChange:ev=>set("revisit",ev.target.value),style:inp})),
+      h(Fld,{label:"Anteckningar (intern)",span2},h("textarea",{value:f.notes,onChange:ev=>set("notes",ev.target.value),rows:2,style:{...inp,resize:"vertical"}})),
+      h(Fld,{label:"Återkommande jobb",span2},
+        h("select",{value:f.recurring,onChange:ev=>set("recurring",ev.target.value),style:inp},
+          h("option",{value:""},"Nej"),
+          h("option",{value:"weekly"},"Varje vecka"),
+          h("option",{value:"biweekly"},"Varannan vecka"),
+          h("option",{value:"monthly"},"Varje m\u00e5nad"),
+          h("option",{value:"seasonal"},"S\u00e4song (2 ggr/\u00e5r)")
+        )
+      )
+    ),
+    h(Toggle,{on:f.rotClaimed,onClick:()=>set("rotClaimed",!f.rotClaimed),label:"ROT-avdrag",sub:"Kunden drar av 30% p\u00e5 arbetskostnad"}),
+    net>0&&h("div",{style:{background:G.bg,border:"1px solid "+G.border,borderRadius:8,padding:12,margin:"12px 0"}},
+      ...[["Arbete",kr(lab)],["Material",kr(mat)],["Moms 25%",kr(calcMoms(net))],f.rotClaimed?["ROT-avdrag","- "+kr(rot),"#16a34a"]:null,["Kunden betalar",kr(net+calcMoms(net)-rot),G.accent,true]].filter(Boolean).map(r=>
+        h("div",{key:r[0],style:{display:"flex",justifyContent:"space-between",padding:"2px 0"}},
+          h("span",{style:{fontSize:13,color:G.muted}},r[0]),
+          h("span",{style:{fontSize:13,fontWeight:r[3]?800:600,color:r[2]||G.text,fontFamily:"monospace"}},r[1])
+        )
+      )
+    ),
+    h("div",{style:{display:"flex",gap:8,justifyContent:"flex-end",marginTop:14}},
+      h(Btn,{v:"ghost",onClick:onClose},"Avbryt"),
+      h(Btn,{onClick:()=>{
+        if(!f.description||!f.clientId)return;
+        const needNo=f.status!=="draft"&&!(initial&&initial.invoiceNo);
+        onSave({...f,labourCost:parseFloat(f.labourCost)||0,materialCost:parseFloat(f.materialCost)||0,hours:parseFloat(f.hours)||0,invoiceNo:needNo?newInvNo(jobs):(initial?initial.invoiceNo:null)});
+      }},"Spara uppdrag")
+    )
+  );
+}
+
+// ── Client Form ───────────────────────────────────────────────────────────────
+function ClientForm({initial,onSave,onClose}){
+  const [f,setF]=useState(initial||{name:"",address:"",city:"",phone:"",email:"",personalNo:"",notes:"",preferredContact:"phone",priority:"normal"});
+  const set=(k,v)=>setF(p=>({...p,[k]:v}));
+  return h(Modal,{title:initial?"Redigera kund":"Ny kund",onClose},
+    h("div",{style:{display:"grid",gridTemplateColumns:"1fr 1fr",gap:"0 14px"}},
+      h(Fld,{label:"Namn",span2},h("input",{value:f.name,onChange:ev=>set("name",ev.target.value),style:inp})),
+      h(Fld,{label:"Gatuadress",span2},h("input",{value:f.address,onChange:ev=>set("address",ev.target.value),style:inp})),
+      h(Fld,{label:"Ort"},h("input",{value:f.city,onChange:ev=>set("city",ev.target.value),style:inp})),
+      h(Fld,{label:"Prioritet"},h("select",{value:f.priority,onChange:ev=>set("priority",ev.target.value),style:inp},
+        h("option",{value:"normal"},"Normal"),h("option",{value:"vip"},"VIP-kund"),h("option",{value:"low"},"L\u00e5g prioritet")
+      )),
+      h(Fld,{label:"Telefon"},h("input",{value:f.phone,onChange:ev=>set("phone",ev.target.value),style:inp})),
+      h(Fld,{label:"E-post"},h("input",{value:f.email,onChange:ev=>set("email",ev.target.value),style:inp})),
+      h(Fld,{label:"Personnummer (ROT)",span2},h("input",{value:f.personalNo,onChange:ev=>set("personalNo",ev.target.value),placeholder:"AAMMDD-XXXX",style:inp})),
+      h(Fld,{label:"F\u00f6redraget kontakts\u00e4tt"},h("select",{value:f.preferredContact,onChange:ev=>set("preferredContact",ev.target.value),style:inp},
+        h("option",{value:"phone"},"Telefon"),h("option",{value:"email"},"E-post"),h("option",{value:"sms"},"SMS")
+      )),
+      h(Fld,{label:"Anteckningar",span2},h("textarea",{value:f.notes,onChange:ev=>set("notes",ev.target.value),rows:3,style:{...inp,resize:"vertical"}}))
+    ),
+    h("div",{style:{display:"flex",gap:8,justifyContent:"flex-end",marginTop:14}},
+      h(Btn,{v:"ghost",onClick:onClose},"Avbryt"),
+      h(Btn,{onClick:()=>{if(f.name)onSave(f);}},"Spara kund")
+    )
+  );
+}
+
+// ── Lead Form ─────────────────────────────────────────────────────────────────
+function LeadForm({initial,onSave,onClose}){
+  const [f,setF]=useState(initial||{name:"",address:"",phone:"",email:"",source:"",status:"new",estimatedValue:"",notes:"",createdAt:today()});
+  const set=(k,v)=>setF(p=>({...p,[k]:v}));
+  return h(Modal,{title:initial?"Redigera lead":"Ny potentiell kund",onClose},
+    h("div",{style:{display:"grid",gridTemplateColumns:"1fr 1fr",gap:"0 14px"}},
+      h(Fld,{label:"Namn",span2},h("input",{value:f.name,onChange:ev=>set("name",ev.target.value),style:inp})),
+      h(Fld,{label:"Adress",span2},h("input",{value:f.address,onChange:ev=>set("address",ev.target.value),style:inp})),
+      h(Fld,{label:"Telefon"},h("input",{value:f.phone,onChange:ev=>set("phone",ev.target.value),style:inp})),
+      h(Fld,{label:"E-post"},h("input",{value:f.email,onChange:ev=>set("email",ev.target.value),style:inp})),
+      h(Fld,{label:"K\u00e4lla"},h("select",{value:f.source,onChange:ev=>set("source",ev.target.value),style:inp},
+        h("option",{value:""},"V\u00e4lj..."),
+        ...["Grannar","Instagram","Facebook","Google","Rekommendation","Flyer","Skyltar","\u00d6vrigt"].map(s=>h("option",{key:s},s))
+      )),
+      h(Fld,{label:"Status"},h("select",{value:f.status,onChange:ev=>set("status",ev.target.value),style:inp},
+        ...Object.entries(LEAD_STATUS).map(([k,v])=>h("option",{key:k,value:k},v.label))
+      )),
+      h(Fld,{label:"Uppskattat ordervärde kr"},h("input",{type:"number",value:f.estimatedValue,onChange:ev=>set("estimatedValue",ev.target.value),placeholder:"0",style:inp})),
+      h(Fld,{label:"Anteckningar",span2},h("textarea",{value:f.notes,onChange:ev=>set("notes",ev.target.value),rows:2,style:{...inp,resize:"vertical"}}))
+    ),
+    h("div",{style:{display:"flex",gap:8,justifyContent:"flex-end",marginTop:14}},
+      h(Btn,{v:"ghost",onClick:onClose},"Avbryt"),
+      h(Btn,{onClick:()=>{if(f.name)onSave(f);}},"Spara")
+    )
+  );
+}
+
+// ── Expense Form ──────────────────────────────────────────────────────────────
+function ExpenseForm({initial,onSave,onClose}){
+  const [f,setF]=useState(initial||{date:today(),description:"",amount:"",category:"Br\u00e4nsle",receiptRef:"",deductible:true});
+  const set=(k,v)=>setF(p=>({...p,[k]:v}));
+  return h(Modal,{title:initial?"Redigera kostnad":"L\u00e4gg till kostnad",onClose},
+    h("div",{style:{display:"grid",gridTemplateColumns:"1fr 1fr",gap:"0 14px"}},
+      h(Fld,{label:"Datum"},h("input",{type:"date",value:f.date,onChange:ev=>set("date",ev.target.value),style:inp})),
+      h(Fld,{label:"Kategori"},h("select",{value:f.category,onChange:ev=>set("category",ev.target.value),style:inp},
+        ...EXPENSE_CATS.map(c=>h("option",{key:c},c))
+      )),
+      h(Fld,{label:"Beskrivning",span2},h("input",{value:f.description,onChange:ev=>set("description",ev.target.value),style:inp})),
+      h(Fld,{label:"Belopp inkl moms"},h("input",{type:"number",value:f.amount,onChange:ev=>set("amount",ev.target.value),style:inp})),
+      h(Fld,{label:"Kvittonummer"},h("input",{value:f.receiptRef,onChange:ev=>set("receiptRef",ev.target.value),placeholder:"KV-001",style:inp}))
+    ),
+    h(Toggle,{on:f.deductible,onClick:()=>set("deductible",!f.deductible),label:"Avdragsgill kostnad",sub:"Markeras f\u00f6r skattedeklarationen"}),
+    h("div",{style:{display:"flex",gap:8,justifyContent:"flex-end",marginTop:14}},
+      h(Btn,{v:"ghost",onClick:onClose},"Avbryt"),
+      h(Btn,{onClick:()=>onSave({...f,amount:parseFloat(f.amount)||0})},"Spara")
+    )
+  );
+}
+
+// ── Invoice Modal ─────────────────────────────────────────────────────────────
+function InvoiceModal({job,client,isReceipt,onClose,onSwitch}){
+  const net=(job.labourCost||0)+(job.materialCost||0);
+  const moms=calcMoms(net), rot=job.rotClaimed?calcRot(job.labourCost):0;
+  const total=net+moms-rot;
+  const due=job.date?new Date(new Date(job.date).getTime()+30*86400000).toISOString().slice(0,10):"";
+  const [busy,setBusy]=useState(false);
+
+  return h(Modal,{title:isReceipt?"Kvitto":"Faktura "+(job.invoiceNo||""),onClose,wide:true},
+    h("div",{style:{background:"#fff",border:"1px solid "+G.border,borderRadius:8,overflow:"hidden",marginBottom:16}},
+      h("div",{style:{background:G.accent,padding:"14px 18px",display:"flex",justifyContent:"space-between",alignItems:"flex-start"}},
+        h("div",{},
+          h("div",{style:{fontSize:18,fontWeight:900,color:"#fff"}},COMPANY.name),
+          h("div",{style:{fontSize:10,color:"rgba(255,255,255,.7)",marginTop:2}},COMPANY.address+" | "+COMPANY.phone)
+        ),
+        h("div",{style:{textAlign:"right"}},
+          h("div",{style:{fontSize:16,fontWeight:900,color:"#fff"}},isReceipt?"KVITTO":"FAKTURA"),
+          h("div",{style:{fontSize:10,color:"rgba(255,255,255,.7)"}},(job.invoiceNo||"UTKAST")+" | "+ds(job.date)),
+          !isReceipt&&h("div",{style:{fontSize:10,color:"rgba(255,255,255,.7)"}},"F\u00f6rfaller: "+ds(due))
+        )
+      ),
+      h("div",{style:{padding:"14px 18px"}},
+        h("div",{style:{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10,marginBottom:12}},
+          h("div",{style:{background:G.light,borderRadius:6,padding:"10px 12px"}},
+            h("div",{style:{fontSize:9,fontWeight:700,color:G.muted,textTransform:"uppercase",marginBottom:5}},isReceipt?"Kund":"Faktureras till"),
+            h("div",{style:{fontWeight:700}},client?client.name:"-"),
+            h("div",{style:{fontSize:12,color:G.muted}},client?client.address:""),
+            client&&client.personalNo&&h("div",{style:{fontSize:11,color:G.muted}},"PNR: "+client.personalNo)
+          ),
+          h("div",{style:{background:G.light,borderRadius:6,padding:"10px 12px"}},
+            h("div",{style:{fontSize:9,fontWeight:700,color:G.muted,textTransform:"uppercase",marginBottom:5}},"Tj\u00e4nst"),
+            h("div",{style:{fontWeight:700}},job.description),
+            job.hours>0&&h("div",{style:{fontSize:12,color:G.muted}},job.hours+" timmar"),
+            job.notes&&h("div",{style:{fontSize:11,color:G.muted}},job.notes)
+          )
+        ),
+        h("table",{style:{width:"100%",borderCollapse:"collapse",marginBottom:10}},
+          h("thead",{},h("tr",{style:{background:G.light}},
+            h("th",{style:{padding:"5px 8px",textAlign:"left",fontSize:10,fontWeight:700,color:G.muted,textTransform:"uppercase"}},"Post"),
+            h("th",{style:{padding:"5px 8px",textAlign:"left",fontSize:10,fontWeight:700,color:G.muted,textTransform:"uppercase"}},"Typ"),
+            h("th",{style:{padding:"5px 8px",textAlign:"right",fontSize:10,fontWeight:700,color:G.muted,textTransform:"uppercase"}},"Belopp")
+          )),
+          h("tbody",{},
+            job.labourCost>0&&h("tr",{style:{borderBottom:"1px solid "+G.border}},
+              h("td",{style:{padding:"7px 8px",fontSize:13}},job.description),
+              h("td",{style:{padding:"7px 8px",fontSize:12,color:G.muted}},"Arbete"+(job.rotClaimed?" (ROT)":"")),
+              h("td",{style:{padding:"7px 8px",textAlign:"right",fontFamily:"monospace"}},kr(job.labourCost))
+            ),
+            job.materialCost>0&&h("tr",{style:{borderBottom:"1px solid "+G.border}},
+              h("td",{style:{padding:"7px 8px",fontSize:13}},"Material"),
+              h("td",{style:{padding:"7px 8px",fontSize:12,color:G.muted}},"Material"),
+              h("td",{style:{padding:"7px 8px",textAlign:"right",fontFamily:"monospace"}},kr(job.materialCost))
+            )
+          )
+        ),
+        h("div",{style:{display:"flex",justifyContent:"flex-end"}},
+          h("div",{style:{width:240}},
+            ...[["Netto",kr(net)],["Moms 25%",kr(moms)],job.rotClaimed?["ROT-avdrag","- "+kr(rot),"#16a34a"]:null].filter(Boolean).map(r=>
+              h("div",{key:r[0],style:{display:"flex",justifyContent:"space-between",padding:"3px 0",borderBottom:"1px solid "+G.border}},
+                h("span",{style:{fontSize:12,color:G.muted}},r[0]),
+                h("span",{style:{fontSize:12,color:r[2]||G.text,fontFamily:"monospace"}},r[1])
+              )
+            ),
+            h("div",{style:{display:"flex",justifyContent:"space-between",padding:"7px 0",borderTop:"2px solid "+G.accent,marginTop:2}},
+              h("span",{style:{fontWeight:800,fontSize:14}},isReceipt?"Betalt":"Att betala"),
+              h("span",{style:{fontWeight:900,fontSize:17,color:G.accent,fontFamily:"monospace"}},kr(total))
+            )
+          )
+        ),
+        job.rotClaimed&&h("div",{style:{background:"#f0fdf4",border:"1px solid #bbf7d0",borderRadius:6,padding:"7px 12px",marginTop:10,fontSize:11,color:"#15803d"}},"ROT-avdrag "+kr(rot)+" dras direkt. Vi ans\u00f6ker om utbetalning fr\u00e5n Skatteverket."),
+        isReceipt&&h("div",{style:{background:"#f0fdf4",border:"1px solid #bbf7d0",borderRadius:6,padding:"7px 12px",marginTop:8,fontSize:12,color:"#15803d",textAlign:"center",fontWeight:700}},"Betalning mottagen - Tack f\u00f6r att du valde "+COMPANY.name+"!"),
+        h("div",{style:{marginTop:12,paddingTop:10,borderTop:"1px solid "+G.border,fontSize:10,color:G.muted,textAlign:"center"}},COMPANY.name+" | "+COMPANY.address+" | "+COMPANY.phone+" | "+COMPANY.email)
+      )
+    ),
+    h("div",{style:{display:"flex",gap:8,justifyContent:"flex-end"}},
+      h(Btn,{v:"ghost",onClick:onClose},"St\u00e4ng"),
+      h(Btn,{v:"outline",onClick:onSwitch},"Byt till "+(isReceipt?"faktura":"kvitto")),
+      h(Btn,{disabled:busy,onClick:()=>{setBusy(true);makePDF(job,client,isReceipt).then(()=>setBusy(false)).catch(ex=>{alert("Fel: "+ex.message);setBusy(false);})}},busy?"Skapar PDF...":"Ladda ner PDF")
+    )
+  );
+}
+
+// ── Invoice Tab ───────────────────────────────────────────────────────────────
+function InvoiceTab({jobs,clients,onOpen}){
+  const [selId,setSelId]=useState(jobs.length>0?jobs[0].id:null);
+  const [mode,setMode]=useState("invoice");
+  const job=jobs.find(j=>j.id===parseInt(selId));
+  const client=job?clients.find(c=>c.id===job.clientId):null;
+  const net=job?(job.labourCost+job.materialCost):0;
+  const total=job?net+calcMoms(net)-(job.rotClaimed?calcRot(job.labourCost):0):0;
+  return h("div",{},
+    h("h1",{style:{margin:"0 0 4px",fontSize:20,fontWeight:900}},"Fakturagenerator"),
+    h("p",{style:{color:G.muted,marginBottom:20,fontSize:13}},"V\u00e4lj ett uppdrag och ladda ner faktura eller kvitto som PDF-fil."),
+    h("div",{style:{display:"grid",gridTemplateColumns:"300px 1fr",gap:16,alignItems:"start"}},
+      h(Card,{},
+        h(Fld,{label:"Uppdrag"},h("select",{value:selId||"",onChange:ev=>setSelId(parseInt(ev.target.value)),style:inp},
+          jobs.length===0&&h("option",{},"Inga uppdrag"),
+          ...jobs.map(j=>{const c=clients.find(x=>x.id===j.clientId);return h("option",{key:j.id,value:j.id},(c?c.name:"?")+" \u2013 "+j.description.slice(0,24));})
+        )),
+        h(Fld,{label:"Dokumenttyp"},
+          h("div",{style:{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8}},
+            ...[{v:"invoice",l:"📄 Faktura"},{v:"receipt",l:"🧾 Kvitto"}].map(o=>
+              h("button",{key:o.v,onClick:()=>setMode(o.v),style:{padding:"10px 6px",borderRadius:7,cursor:"pointer",fontWeight:700,fontSize:13,background:mode===o.v?G.accent:G.bg,color:mode===o.v?"#fff":G.muted,border:"2px solid "+(mode===o.v?G.accent:G.border)}},o.l)
+            )
+          )
+        ),
+        job&&h("div",{style:{background:G.light,borderRadius:8,padding:12,marginBottom:14}},
+          h("div",{style:{fontSize:11,color:G.muted,marginBottom:3}},"Valt uppdrag"),
+          h("div",{style:{fontWeight:700}},client?client.name:"-"),
+          h("div",{style:{fontSize:12,color:G.muted}},job.description),
+          h("div",{style:{display:"flex",justifyContent:"space-between",marginTop:4}},
+            h("span",{style:{fontSize:12,color:G.muted}},ds(job.date)),
+            h("strong",{style:{color:G.accent}},kr(total))
+          )
+        ),
+        h(Btn,{full:true,onClick:()=>job&&onOpen(job,client,mode==="receipt"),disabled:!job},"Öppna förhandsgranskning →")
+      ),
+      h(Card,{style:{minHeight:300,display:"flex",alignItems:"center",justifyContent:"center",border:"2px dashed "+G.border,background:G.bg}},
+        job?h("div",{style:{width:"100%",padding:8}},
+          h("div",{style:{background:"#fff",borderRadius:8,padding:16,border:"1px solid "+G.border,marginBottom:12}},
+            h("div",{style:{background:G.accent,height:4,borderRadius:2,marginBottom:12}}),
+            h("div",{style:{display:"flex",justifyContent:"space-between",marginBottom:10}},
+              h("strong",{style:{color:G.accent,fontSize:13}},COMPANY.name),
+              h("strong",{style:{fontSize:13}},(mode==="receipt"?"KVITTO":"FAKTURA")+" "+(job.invoiceNo||""))
+            ),
+            h("div",{style:{background:G.light,borderRadius:5,padding:8,marginBottom:8,fontSize:12}},
+              h("strong",{},client?client.name:"-"),
+              h("div",{style:{color:G.muted,fontSize:11}},client?client.address:"")
+            ),
+            h("div",{style:{fontSize:12,color:G.muted,marginBottom:8}},job.description),
+            h("div",{style:{display:"flex",justifyContent:"space-between",borderTop:"1px solid "+G.border,paddingTop:8}},
+              h("span",{style:{fontSize:12,color:G.muted}},"Att betala:"),
+              h("strong",{style:{color:G.accent,fontSize:16}},kr(total))
+            )
+          ),
+          h("div",{style:{textAlign:"center"}},h(Btn,{onClick:()=>onOpen(job,client,mode==="receipt")},"Öppna och ladda ner PDF"))
+        ):h("div",{style:{textAlign:"center",color:G.muted}},h("div",{style:{fontSize:40,marginBottom:8}},"📄"),h("div",{style:{fontWeight:700}},"Välj ett uppdrag"))
+      )
+    )
+  );
+}
+
+// ── MAIN APP ──────────────────────────────────────────────────────────────────
+function App(){
+  const [tab,setTab]=useState("dash");
+  const [clients,setClients]=useState([]);
+  const [jobs,setJobs]=useState([]);
+  const [leads,setLeads]=useState([]);
+  const [expenses,setExpenses]=useState([]);
+  const [modal,setModal]=useState(null);
+  const [invReceipt,setInvReceipt]=useState(false);
+  const [saveMsg,setSaveMsg]=useState("");
+  const [loaded,setLoaded]=useState(false);
+  const [search,setSearch]=useState("");
+  const [confirm,setConfirm]=useState(null); // {msg, onConfirm}
+
+  useEffect(()=>{
+    try{
+      const raw=localStorage.getItem("nytradgard_v4");
+      if(raw){const d=JSON.parse(raw);if(d.clients)setClients(d.clients);if(d.jobs)setJobs(d.jobs);if(d.leads)setLeads(d.leads);if(d.expenses)setExpenses(d.expenses);}
+    }catch(ex){}
+    setLoaded(true);
+  },[]);
+
+  const persist=(c,j,l,ex)=>{
+    try{localStorage.setItem("nytradgard_v4",JSON.stringify({clients:c,jobs:j,leads:l,expenses:ex}));}catch(err){}
+    setSaveMsg("✓ Sparat"); setTimeout(()=>setSaveMsg(""),1800);
+  };
+
+  const exportData=()=>{
+    const blob=new Blob([JSON.stringify({clients,jobs,leads,expenses},null,2)],{type:"application/json"});
+    const a=document.createElement("a"); a.href=URL.createObjectURL(blob); a.download="nytradgard_backup_"+today()+".json"; a.click();
+  };
+  const importData=ev=>{
+    const file=ev.target.files[0]; if(!file)return;
+    const r=new FileReader(); r.onload=e=>{
+      try{const d=JSON.parse(e.target.result);const c=d.clients||[],j=d.jobs||[],l=d.leads||[],ex=d.expenses||[];setClients(c);setJobs(j);setLeads(l);setExpenses(ex);persist(c,j,l,ex);}catch(err){alert("Ogiltig fil");}
+    }; r.readAsText(file); ev.target.value="";
+  };
+
+  const close=()=>setModal(null);
+
+  // Jobs
+  const addJob=j=>{const nj={...j,id:newId(jobs)};const u=[...jobs,nj];setJobs(u);persist(clients,u,leads,expenses);close();};
+  const saveJob=j=>{const u=jobs.map(x=>x.id===j.id?j:x);setJobs(u);persist(clients,u,leads,expenses);close();};
+  const updateJob=(id,patch)=>{const u=jobs.map(j=>j.id===id?{...j,...patch}:j);setJobs(u);persist(clients,u,leads,expenses);};
+  const deleteJob=id=>{const u=jobs.filter(j=>j.id!==id);setJobs(u);persist(clients,u,leads,expenses);};
+
+  // Clients
+  const addClient=c=>{const nc={...c,id:newId(clients),createdAt:today()};const u=[...clients,nc];setClients(u);persist(u,jobs,leads,expenses);close();};
+  const saveClient=c=>{const u=clients.map(x=>x.id===c.id?c:x);setClients(u);persist(u,jobs,leads,expenses);close();};
+  const deleteClient=id=>{
+    const hasJobs=jobs.some(j=>j.clientId===id);
+    if(hasJobs){alert("Kunden har uppdrag kopplade. Ta bort uppdragen f\u00f6rst.");return;}
+    const u=clients.filter(c=>c.id!==id);setClients(u);persist(u,jobs,leads,expenses);
+  };
+
+  // Leads
+  const addLead=l=>{const nl={...l,id:newId(leads)};const u=[...leads,nl];setLeads(u);persist(clients,jobs,u,expenses);close();};
+  const saveLead=l=>{const u=leads.map(x=>x.id===l.id?l:x);setLeads(u);persist(clients,jobs,u,expenses);close();};
+  const updateLead=(id,patch)=>{const u=leads.map(l=>l.id===id?{...l,...patch}:l);setLeads(u);persist(clients,jobs,u,expenses);};
+  const deleteLead=id=>{const u=leads.filter(l=>l.id!==id);setLeads(u);persist(clients,jobs,u,expenses);};
+  const convertLead=lead=>{const nc={...lead,id:newId(clients),personalNo:"",createdAt:today()};const uc=[...clients,nc];const ul=leads.map(l=>l.id===lead.id?{...l,status:"won"}:l);setClients(uc);setLeads(ul);persist(uc,jobs,ul,expenses);};
+
+  // Expenses
+  const addExpense=ex=>{const ne={...ex,id:newId(expenses)};const u=[...expenses,ne];setExpenses(u);persist(clients,jobs,leads,u);close();};
+  const saveExpense=ex=>{const u=expenses.map(x=>x.id===ex.id?ex:x);setExpenses(u);persist(clients,jobs,leads,u);close();};
+  const deleteExpense=id=>{const u=expenses.filter(ex=>ex.id!==id);setExpenses(u);persist(clients,jobs,leads,u);};
+
+  // Stats
+  const paidJobs=jobs.filter(j=>j.status==="paid");
+  const revenue=paidJobs.reduce((s,j)=>s+j.labourCost+j.materialCost,0);
+  const outstanding=jobs.filter(j=>j.status==="sent"||j.status==="invoiced").reduce((s,j)=>{const n=j.labourCost+j.materialCost;return s+n+calcMoms(n)-(j.rotClaimed?calcRot(j.labourCost):0);},0);
+  const rotTotal=jobs.filter(j=>j.rotClaimed).reduce((s,j)=>s+calcRot(j.labourCost),0);
+  const expTotal=expenses.reduce((s,ex)=>s+ex.amount,0);
+  const profit=revenue-expenses.filter(ex=>ex.deductible!==false).reduce((s,ex)=>s+ex.amount,0);
+  const activeLeads=leads.filter(l=>l.status!=="won"&&l.status!=="lost").length;
+  const leadValue=leads.filter(l=>l.status!=="lost").reduce((s,l)=>s+(parseFloat(l.estimatedValue)||0),0);
+
+  // Upcoming revisits
+  const revisits=jobs.filter(j=>j.revisit&&daysUntil(j.revisit)!==null&&daysUntil(j.revisit)<=14&&daysUntil(j.revisit)>=0)
+    .sort((a,b)=>new Date(a.revisit)-new Date(b.revisit));
+
+  const filteredJobs=search?jobs.filter(j=>{
+    const c=clients.find(x=>x.id===j.clientId);
+    return (c&&c.name.toLowerCase().includes(search.toLowerCase()))||j.description.toLowerCase().includes(search.toLowerCase());
+  }):jobs;
+
+  const TABS=[
+    {id:"dash",l:"🌿 Översikt"},
+    {id:"jobs",l:"📋 Uppdrag"},
+    {id:"leads",l:"🎯 Leads"+(activeLeads>0?" ("+activeLeads+")":"")},
+    {id:"clients",l:"👥 Kunder"},
+    {id:"expenses",l:"🧾 Kostnader"},
+    {id:"invoice",l:"📄 Fakturor"}
+  ];
+
+  if(!loaded)return h("div",{style:{minHeight:"100vh",display:"flex",alignItems:"center",justifyContent:"center",background:G.bg}},
+    h("div",{style:{textAlign:"center",color:G.muted}},h("div",{style:{fontSize:48,marginBottom:12}},"🌿"),h("div",{style:{fontWeight:700,fontSize:16}},"Laddar..."))
+  );
+
+  return h("div",{style:{minHeight:"100vh",background:G.bg,color:G.text}},
+
+    // ── Header
+    h("div",{style:{background:G.accent,padding:"0 16px",boxShadow:"0 2px 8px rgba(0,0,0,.12)"}},
+      h("div",{style:{maxWidth:1100,margin:"0 auto",display:"flex",alignItems:"center",justifyContent:"space-between",height:52,gap:10}},
+        h("div",{style:{display:"flex",alignItems:"center",gap:10}},
+          h("div",{style:{width:34,height:34,background:"rgba(255,255,255,.2)",borderRadius:8,display:"flex",alignItems:"center",justifyContent:"center",fontSize:18}},"🌿"),
+          h("div",{},
+            h("div",{style:{fontWeight:900,fontSize:16,color:"#fff",lineHeight:1.1}},COMPANY.name),
+            h("div",{style:{fontSize:9,color:"rgba(255,255,255,.6)",fontWeight:600,letterSpacing:"0.04em"}},COMPANY.owner)
+          )
+        ),
+        h("div",{style:{display:"flex",alignItems:"center",gap:8}},
+          saveMsg&&h("span",{style:{fontSize:11,color:"#86efac",fontWeight:700}},saveMsg),
+          h("button",{onClick:exportData,style:{background:"rgba(255,255,255,.15)",border:"1px solid rgba(255,255,255,.25)",borderRadius:6,color:"#fff",fontSize:11,fontWeight:700,padding:"5px 11px"}},"⬇ Exportera"),
+          h("label",{style:{background:"rgba(255,255,255,.15)",border:"1px solid rgba(255,255,255,.25)",borderRadius:6,color:"#fff",fontSize:11,fontWeight:700,padding:"5px 11px",cursor:"pointer",whiteSpace:"nowrap"}},
+            "⬆ Importera",h("input",{type:"file",accept:".json",onChange:importData,style:{display:"none"}})
+          )
+        )
+      )
+    ),
+
+    // ── Nav
+    h("div",{style:{background:G.card,borderBottom:"1px solid "+G.border,overflowX:"auto"}},
+      h("div",{style:{maxWidth:1100,margin:"0 auto",display:"flex",padding:"0 12px",whiteSpace:"nowrap"}},
+        ...TABS.map(t=>h("button",{key:t.id,onClick:()=>setTab(t.id),style:{background:"none",border:"none",cursor:"pointer",padding:"12px 14px",fontSize:13,fontWeight:700,color:tab===t.id?G.accent:G.muted,borderBottom:"2px solid "+(tab===t.id?G.accent:"transparent"),transition:"color .15s"}},t.l))
+      )
+    ),
+
+    h("div",{style:{maxWidth:1100,margin:"0 auto",padding:"20px 16px"}},
+
+      // ── DASHBOARD
+      tab==="dash"&&h("div",{},
+        // Stats row
+        h("div",{style:{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(155px,1fr))",gap:10,marginBottom:20}},
+          ...[
+            {l:"Intäkter",v:kr(revenue),s:paidJobs.length+" betalda jobb",b:"#16a34a",icon:"💰"},
+            {l:"Utestående",v:kr(outstanding),s:"att fakturera/betala",b:"#d97706",icon:"⏳"},
+            {l:"Resultat",v:kr(profit),s:"intäkter - kostnader",b:profit>=0?"#16a34a":G.danger,icon:"📊"},
+            {l:"ROT ansökt",v:kr(rotTotal),s:"från Skatteverket",b:"#2563eb",icon:"🏛"},
+            {l:"Kostnader",v:kr(expTotal),s:"inkl moms",b:G.danger,icon:"🧾"},
+            {l:"Pipeline",v:kr(leadValue),s:activeLeads+" aktiva leads",b:"#9333ea",icon:"🎯"}
+          ].map(s=>h(Card,{key:s.l,style:{borderTop:"3px solid "+s.b,padding:"14px 16px"}},
+            h("div",{style:{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:6}},
+              h("div",{style:{fontSize:10,fontWeight:700,textTransform:"uppercase",letterSpacing:"0.08em",color:G.muted}},s.l),
+              h("span",{style:{fontSize:16}},s.icon)
+            ),
+            h("div",{style:{fontSize:22,fontWeight:900,fontFamily:"monospace",color:G.text}},s.v),
+            h("div",{style:{fontSize:11,color:G.muted,marginTop:3}},s.s)
+          ))
+        ),
+
+        // Revisit alerts
+        revisits.length>0&&h("div",{style:{background:"#fffbeb",border:"1px solid #fde68a",borderRadius:10,padding:"12px 16px",marginBottom:16}},
+          h("div",{style:{fontWeight:700,color:"#92400e",marginBottom:8,fontSize:13}},"⏰ Kommande återbesök ("+revisits.length+")"),
+          h("div",{style:{display:"flex",flexWrap:"wrap",gap:8}},
+            ...revisits.map(j=>{
+              const c=clients.find(x=>x.id===j.clientId);
+              const d=daysUntil(j.revisit);
+              return h("div",{key:j.id,style:{background:"#fff",borderRadius:6,padding:"6px 12px",fontSize:12,border:"1px solid #fde68a"}},
+                h("strong",{},c?c.name:"-"),
+                h("span",{style:{color:G.muted}},"\u00a0"+ds(j.revisit)),
+                h("span",{style:{color:d===0?"#dc2626":d<=3?"#d97706":"#16a34a",marginLeft:6,fontWeight:700}},d===0?"Idag":d+" dagar")
+              );
+            })
+          )
+        ),
+
+        h("div",{style:{display:"grid",gridTemplateColumns:"1fr 1fr",gap:16}},
+          h("div",{},
+            h("div",{style:{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:10}},
+              h("div",{style:{fontWeight:800,fontSize:14}},"Senaste uppdrag"),
+              h(Btn,{sm:true,v:"outline",onClick:()=>setModal({t:"newJob"})},"+  Nytt")
+            ),
+            jobs.length===0?h(Card,{style:{textAlign:"center",padding:24,color:G.muted,border:"2px dashed "+G.border}},"Inga uppdrag än"):
+            h("div",{style:{display:"flex",flexDirection:"column",gap:8}},
+              ...jobs.slice(-5).reverse().map(j=>{
+                const c=clients.find(x=>x.id===j.clientId);
+                return h(Card,{key:j.id,style:{padding:"11px 14px"}},
+                  h("div",{style:{display:"flex",justifyContent:"space-between",alignItems:"flex-start"}},
+                    h("div",{},
+                      h("div",{style:{fontWeight:700,fontSize:13}},c?c.name:"-"),
+                      h("div",{style:{fontSize:11,color:G.muted}},j.description.slice(0,35)+(j.description.length>35?"...":""))
+                    ),
+                    h("div",{style:{display:"flex",flexDirection:"column",alignItems:"flex-end",gap:4}},
+                      h(Tag,{status:j.status}),
+                      h("span",{style:{fontSize:12,fontWeight:800,fontFamily:"monospace"}},kr(j.labourCost+j.materialCost))
+                    )
+                  )
+                );
+              })
+            )
+          ),
+          h("div",{},
+            h("div",{style:{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:10}},
+              h("div",{style:{fontWeight:800,fontSize:14}},"Leads pipeline"),
+              h(Btn,{sm:true,v:"outline",onClick:()=>setModal({t:"newLead"})},"+  Ny")
+            ),
+            h("div",{style:{display:"flex",flexDirection:"column",gap:8}},
+              ...Object.entries(LEAD_STATUS).filter(([k])=>k!=="lost").map(([k,v])=>{
+                const count=leads.filter(l=>l.status===k).length;
+                const val=leads.filter(l=>l.status===k).reduce((s,l)=>s+(parseFloat(l.estimatedValue)||0),0);
+                return h("div",{key:k,style:{display:"flex",alignItems:"center",gap:10,padding:"8px 12px",background:G.card,borderRadius:8,border:"1px solid "+G.border}},
+                  h("div",{style:{width:8,height:8,borderRadius:"50%",background:v.color,flexShrink:0}}),
+                  h("span",{style:{flex:1,fontSize:13,fontWeight:600}},v.label),
+                  h("span",{style:{fontSize:12,color:G.muted}},count+" st"),
+                  val>0&&h("span",{style:{fontSize:12,fontFamily:"monospace",color:v.color,fontWeight:700}},kr(val))
+                );
+              })
+            )
+          )
+        )
+      ),
+
+      // ── JOBS
+      tab==="jobs"&&h("div",{},
+        h("div",{style:{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:16,flexWrap:"wrap",gap:10}},
+          h("h1",{style:{margin:0,fontSize:20,fontWeight:900}},"Uppdrag"),
+          h("div",{style:{display:"flex",gap:8,alignItems:"center",flexWrap:"wrap"}},
+            h("input",{value:search,onChange:ev=>setSearch(ev.target.value),placeholder:"Sök kund eller tjänst...",style:{...inp,width:200,fontSize:13,padding:"6px 10px"}}),
+            h(Btn,{onClick:()=>setModal({t:"newJob"})},"+  Nytt uppdrag")
+          )
+        ),
+        filteredJobs.length===0?h(Card,{style:{textAlign:"center",padding:36,border:"2px dashed "+G.border}},
+          h("div",{style:{fontSize:30,marginBottom:8}},"📋"),
+          h("div",{style:{fontWeight:700,marginBottom:10}},search?"Inga uppdrag matchar sökningen":"Inga uppdrag ännu"),
+          !search&&h(Btn,{onClick:()=>setModal({t:"newJob"})},"+  Skapa uppdrag")
+        ):h("div",{style:{display:"flex",flexDirection:"column",gap:10}},
+          ...filteredJobs.map(j=>{
+            const c=clients.find(x=>x.id===j.clientId);
+            const n=j.labourCost+j.materialCost, rot=j.rotClaimed?calcRot(j.labourCost):0;
+            const RECURRING={weekly:"Varje vecka",biweekly:"Varannan vecka",monthly:"Varje m\u00e5nad",seasonal:"S\u00e4song"};
+            return h(Card,{key:j.id},
+              h("div",{style:{display:"flex",justifyContent:"space-between",flexWrap:"wrap",gap:10}},
+                h("div",{style:{flex:1,minWidth:200}},
+                  h("div",{style:{display:"flex",alignItems:"center",gap:6,marginBottom:4,flexWrap:"wrap"}},
+                    h("span",{style:{fontWeight:800,fontSize:14}},c?c.name:"Okänd"),
+                    h(Tag,{status:j.status}),
+                    j.rotClaimed&&h("span",{style:{fontSize:9,fontWeight:700,color:"#16a34a",background:"#f0fdf4",border:"1px solid #bbf7d0",borderRadius:4,padding:"1px 6px"}},"ROT"),
+                    j.recurring&&h("span",{style:{fontSize:9,fontWeight:700,color:"#9333ea",background:"#f5f3ff",border:"1px solid #ddd6fe",borderRadius:4,padding:"1px 6px"}},RECURRING[j.recurring]||j.recurring)
+                  ),
+                  h("div",{style:{fontSize:13,color:G.muted}},j.description),
+                  h("div",{style:{fontSize:11,color:G.muted,marginTop:2}},
+                    ds(j.date)+(j.invoiceNo?" | "+j.invoiceNo:"")+(j.hours>0?" | "+j.hours+" h":"")+(j.revisit?" | \u00c5terbes\u00f6k: "+ds(j.revisit):"")
+                  ),
+                  j.notes&&h("div",{style:{fontSize:11,color:G.muted,fontStyle:"italic",marginTop:2}},j.notes)
+                ),
+                h("div",{style:{textAlign:"right"}},
+                  h("div",{style:{fontWeight:900,fontSize:17,fontFamily:"monospace"}},kr(n+calcMoms(n)-rot)),
+                  h("div",{style:{fontSize:10,color:G.muted}},"Arb "+kr(j.labourCost)+(j.materialCost>0?" Mtrl "+kr(j.materialCost):"")+(j.rotClaimed?" ROT \u2212"+kr(rot):""))
+                )
+              ),
+              h("div",{style:{display:"flex",gap:7,marginTop:10,paddingTop:10,borderTop:"1px solid "+G.border,flexWrap:"wrap",alignItems:"center"}},
+                h(Btn,{sm:true,v:"ghost",onClick:()=>{setInvReceipt(false);setModal({t:"inv",job:j,client:c});}},"📄 Faktura"),
+                h(Btn,{sm:true,v:"ghost",onClick:()=>{setInvReceipt(true);setModal({t:"inv",job:j,client:c});}},"🧾 Kvitto"),
+                h(Btn,{sm:true,v:"ghost",onClick:()=>setModal({t:"editJob",job:j})},"Redigera"),
+                j.status==="draft"&&h(Btn,{sm:true,v:"outline",onClick:()=>updateJob(j.id,{status:"sent",invoiceNo:j.invoiceNo||newInvNo(jobs)})},"Skicka"),
+                (j.status==="sent"||j.status==="invoiced")&&h(Btn,{sm:true,v:"success",onClick:()=>updateJob(j.id,{status:"paid"})},"✓ Betald"),
+                h("div",{style:{marginLeft:"auto"}},
+                  h(Btn,{sm:true,v:"danger",onClick:()=>setConfirm({msg:"Ta bort uppdraget \u201c"+j.description+"\u201d?",onConfirm:()=>deleteJob(j.id)})},"Ta bort")
+                )
+              )
+            );
+          })
+        )
+      ),
+
+      // ── LEADS
+      tab==="leads"&&h("div",{},
+        h("div",{style:{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:16}},
+          h("h1",{style:{margin:0,fontSize:20,fontWeight:900}},"Potentiella kunder"),
+          h(Btn,{onClick:()=>setModal({t:"newLead"})},"+  Lägg till lead")
+        ),
+        h("div",{style:{display:"grid",gridTemplateColumns:"repeat(5,1fr)",gap:10,marginBottom:16}},
+          ...Object.entries(LEAD_STATUS).map(([k,v])=>{
+            const cnt=leads.filter(l=>l.status===k).length;
+            const val=leads.filter(l=>l.status===k).reduce((s,l)=>s+(parseFloat(l.estimatedValue)||0),0);
+            return h(Card,{key:k,style:{textAlign:"center",padding:"12px 8px",borderTop:"3px solid "+v.color}},
+              h("div",{style:{fontSize:22,fontWeight:900,color:v.color}},cnt),
+              h("div",{style:{fontSize:10,color:G.muted,fontWeight:700,marginBottom:2}},v.label),
+              val>0&&h("div",{style:{fontSize:10,color:v.color,fontFamily:"monospace"}},kr(val))
+            );
+          })
+        ),
+        leads.length===0?h(Card,{style:{textAlign:"center",padding:36,border:"2px dashed "+G.border}},
+          h("div",{style:{fontSize:30,marginBottom:8}},"🎯"),
+          h("div",{style:{fontWeight:700,marginBottom:10}},"Inga leads ännu"),
+          h(Btn,{onClick:()=>setModal({t:"newLead"})},"+  Lägg till")
+        ):h("div",{style:{display:"flex",flexDirection:"column",gap:9}},
+          ...leads.map(l=>h(Card,{key:l.id},
+            h("div",{style:{display:"flex",justifyContent:"space-between",flexWrap:"wrap",gap:10}},
+              h("div",{},
+                h("div",{style:{display:"flex",alignItems:"center",gap:7,marginBottom:3}},
+                  h("span",{style:{fontWeight:800}},l.name),
+                  h(Tag,{status:l.status,map:LEAD_STATUS}),
+                  l.estimatedValue>0&&h("span",{style:{fontSize:11,color:"#9333ea",fontWeight:700,fontFamily:"monospace"}},kr(parseFloat(l.estimatedValue)))
+                ),
+                h("div",{style:{fontSize:12,color:G.muted}},[l.address,l.phone,l.email].filter(Boolean).join(" | ")),
+                h("div",{style:{fontSize:11,color:G.muted}},"Källa: "+(l.source||"-")+" | Tillagd: "+ds(l.createdAt)),
+                l.notes&&h("div",{style:{fontSize:11,color:G.muted,fontStyle:"italic"}},l.notes)
+              ),
+              h("div",{style:{display:"flex",gap:7,flexWrap:"wrap",alignItems:"flex-start"}},
+                h("select",{value:l.status,onChange:ev=>updateLead(l.id,{status:ev.target.value}),style:{...inp,width:"auto",fontSize:12,padding:"5px 10px"}},
+                  ...Object.entries(LEAD_STATUS).map(([k,v])=>h("option",{key:k,value:k},v.label))
+                ),
+                h(Btn,{sm:true,v:"ghost",onClick:()=>setModal({t:"editLead",lead:l})},"Redigera"),
+                l.status!=="won"&&h(Btn,{sm:true,v:"outline",onClick:()=>convertLead(l)},"→ Kund"),
+                h(Btn,{sm:true,v:"danger",onClick:()=>setConfirm({msg:"Ta bort lead \u201c"+l.name+"\u201d?",onConfirm:()=>deleteLead(l.id)})},"Ta bort")
+              )
+            )
+          ))
+        )
+      ),
+
+      // ── CLIENTS
+      tab==="clients"&&h("div",{},
+        h("div",{style:{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:16}},
+          h("h1",{style:{margin:0,fontSize:20,fontWeight:900}},"Kunder"),
+          h(Btn,{onClick:()=>setModal({t:"newClient"})},"+  Ny kund")
+        ),
+        clients.length===0?h(Card,{style:{textAlign:"center",padding:40,border:"2px dashed "+G.border}},
+          h("div",{style:{fontSize:32,marginBottom:8}},"👥"),
+          h("div",{style:{fontWeight:700,marginBottom:10}},"Inga kunder ännu"),
+          h(Btn,{onClick:()=>setModal({t:"newClient"})},"+  Lägg till kund")
+        ):h("div",{style:{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(300px,1fr))",gap:14}},
+          ...clients.map(c=>{
+            const cj=jobs.filter(j=>j.clientId===c.id);
+            const cpaid=cj.filter(j=>j.status==="paid").reduce((s,j)=>s+j.labourCost+j.materialCost,0);
+            const crot=cj.filter(j=>j.rotClaimed).reduce((s,j)=>s+calcRot(j.labourCost),0);
+            const lastJob=cj.sort((a,b)=>new Date(b.date)-new Date(a.date))[0];
+            const PRIO={vip:{label:"VIP",color:"#b45309",bg:"#fef9e7"},normal:{label:"",color:""},low:{label:"L\u00e5g",color:"#64748b",bg:"#f8fafc"}};
+            const prio=PRIO[c.priority]||PRIO.normal;
+            return h(Card,{key:c.id,className:"card-hover"},
+              h("div",{style:{display:"flex",alignItems:"flex-start",justifyContent:"space-between",marginBottom:12}},
+                h("div",{style:{display:"flex",alignItems:"center",gap:10}},
+                  h("div",{style:{width:42,height:42,background:c.priority==="vip"?"#fef9e7":G.light,borderRadius:"50%",display:"flex",alignItems:"center",justifyContent:"center",fontWeight:900,fontSize:18,color:c.priority==="vip"?"#b45309":G.accent}},
+                    c.name[0].toUpperCase()
+                  ),
+                  h("div",{},
+                    h("div",{style:{display:"flex",alignItems:"center",gap:6}},
+                      h("div",{style:{fontWeight:800,fontSize:14}},c.name),
+                      prio.label&&h("span",{style:{fontSize:9,fontWeight:700,color:prio.color,background:prio.bg,border:"1px solid "+prio.color+"40",borderRadius:4,padding:"1px 6px"}},prio.label)
+                    ),
+                    h("div",{style:{fontSize:11,color:G.muted}},c.address+(c.city?", "+c.city:""))
+                  )
+                )
+              ),
+              h("div",{style:{display:"grid",gridTemplateColumns:"1fr 1fr",gap:4,marginBottom:10}},
+                c.phone&&h("div",{style:{fontSize:12,color:G.muted}},
+                  h("span",{style:{marginRight:4}},"📞"),
+                  h("a",{href:"tel:"+c.phone,style:{color:G.accent,textDecoration:"none"}},c.phone)
+                ),
+                c.email&&h("div",{style:{fontSize:12,color:G.muted}},
+                  h("span",{style:{marginRight:4}},"✉"),
+                  h("a",{href:"mailto:"+c.email,style:{color:G.accent,textDecoration:"none",fontSize:11}},c.email)
+                ),
+                c.personalNo&&h("div",{style:{fontSize:11,color:G.muted,gridColumn:"1/-1"}},"PNR: "+c.personalNo),
+                c.notes&&h("div",{style:{fontSize:11,color:G.muted,fontStyle:"italic",gridColumn:"1/-1"}},c.notes)
+              ),
+              h("div",{style:{borderTop:"1px solid "+G.border,paddingTop:10,marginTop:4}},
+                h("div",{style:{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:8}},
+                  h("div",{style:{fontSize:11,color:G.muted}},
+                    cj.length+" uppdrag",
+                    h("span",{style:{margin:"0 4px"}},"\u00b7"),
+                    h("span",{style:{fontWeight:700,color:G.text}},kr(cpaid)+" betalt"),
+                    crot>0&&h("span",{style:{margin:"0 4px",color:"#16a34a",fontWeight:700}},"ROT "+kr(crot))
+                  ),
+                  lastJob&&h("div",{style:{fontSize:10,color:G.muted}},"Senast: "+ds(lastJob.date))
+                ),
+                h("div",{style:{display:"flex",gap:7}},
+                  h(Btn,{sm:true,v:"outline",onClick:()=>setModal({t:"editClient",client:c})},"Redigera"),
+                  h(Btn,{sm:true,v:"ghost",onClick:()=>{setTab("jobs");}},"Visa uppdrag"),
+                  h("div",{style:{marginLeft:"auto"}},
+                    h(Btn,{sm:true,v:"danger",onClick:()=>setConfirm({msg:"Ta bort kunden \u201c"+c.name+"\u201d? (Kunden m\u00e5ste sakna uppdrag)",onConfirm:()=>deleteClient(c.id)})},"Ta bort")
+                  )
+                )
+              )
+            );
+          })
+        )
+      ),
+
+      // ── EXPENSES
+      tab==="expenses"&&h("div",{},
+        h("div",{style:{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:16}},
+          h("h1",{style:{margin:0,fontSize:20,fontWeight:900}},"Kostnader & kvitton"),
+          h(Btn,{onClick:()=>setModal({t:"newExpense"})},"+  Lägg till")
+        ),
+        expenses.length>0&&h("div",{},
+          h("div",{style:{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(140px,1fr))",gap:10,marginBottom:16}},
+            ...[...new Set(expenses.map(ex=>ex.category)),"TOTALT","AVDRAGSGILLA"].map(cat=>{
+              const isT=cat==="TOTALT", isD=cat==="AVDRAGSGILLA";
+              const val=isT?expTotal:isD?expenses.filter(ex=>ex.deductible!==false).reduce((s,ex)=>s+ex.amount,0):expenses.filter(ex=>ex.category===cat).reduce((s,ex)=>s+ex.amount,0);
+              return h(Card,{key:cat,style:{textAlign:"center",padding:"12px 14px",borderTop:"3px solid "+(isT?G.danger:isD?"#16a34a":G.border)}},
+                h("div",{style:{fontSize:9,color:G.muted,fontWeight:700,textTransform:"uppercase",letterSpacing:"0.07em",marginBottom:4}},cat),
+                h("div",{style:{fontWeight:900,fontSize:17,fontFamily:"monospace",color:isT?G.danger:isD?"#16a34a":G.text}},kr(val))
+              );
+            })
+          )
+        ),
+        expenses.length===0?h(Card,{style:{textAlign:"center",padding:36,border:"2px dashed "+G.border}},
+          h("div",{style:{fontSize:30,marginBottom:8}},"🧾"),
+          h("div",{style:{fontWeight:700,marginBottom:10}},"Inga kostnader ännu"),
+          h(Btn,{onClick:()=>setModal({t:"newExpense"})},"+  Lägg till")
+        ):h("div",{style:{display:"flex",flexDirection:"column",gap:8}},
+          ...expenses.sort((a,b)=>new Date(b.date)-new Date(a.date)).map(ex=>h(Card,{key:ex.id,style:{padding:"11px 16px"}},
+            h("div",{style:{display:"flex",justifyContent:"space-between",alignItems:"center",flexWrap:"wrap",gap:10}},
+              h("div",{},
+                h("div",{style:{display:"flex",alignItems:"center",gap:8,marginBottom:2}},
+                  h("div",{style:{fontWeight:700}},ex.description),
+                  ex.deductible===false&&h("span",{style:{fontSize:9,color:G.muted,background:"#f1f5f9",border:"1px solid #e2e8f0",borderRadius:4,padding:"1px 5px"}},"Ej avdragsgill")
+                ),
+                h("div",{style:{fontSize:11,color:G.muted}},ds(ex.date)+" | "+ex.category+(ex.receiptRef?" | Kvitto: "+ex.receiptRef:""))
+              ),
+              h("div",{style:{display:"flex",alignItems:"center",gap:10}},
+                h("span",{style:{fontWeight:800,fontFamily:"monospace",fontSize:15}},kr(ex.amount)),
+                h(Btn,{sm:true,v:"ghost",onClick:()=>setModal({t:"editExpense",expense:ex})},"Redigera"),
+                h(Btn,{sm:true,v:"danger",onClick:()=>setConfirm({msg:"Ta bort kostnaden \u201c"+ex.description+"\u201d?",onConfirm:()=>deleteExpense(ex.id)})},"Ta bort")
+              )
+            )
+          ))
+        )
+      ),
+
+      // ── INVOICE
+      tab==="invoice"&&h(InvoiceTab,{jobs,clients,onOpen:(job,client,isR)=>{setInvReceipt(isR);setModal({t:"inv",job,client});}})
+
+    ), // end content
+
+    // ── Modals
+    modal&&modal.t==="newJob"     &&h(JobForm,{clients,jobs,onSave:addJob,onClose:close}),
+    modal&&modal.t==="editJob"    &&h(JobForm,{clients,jobs,initial:modal.job,onSave:j=>saveJob({...modal.job,...j}),onClose:close}),
+    modal&&modal.t==="newClient"  &&h(ClientForm,{onSave:addClient,onClose:close}),
+    modal&&modal.t==="editClient" &&h(ClientForm,{initial:modal.client,onSave:c=>saveClient({...modal.client,...c}),onClose:close}),
+    modal&&modal.t==="newLead"    &&h(LeadForm,{onSave:addLead,onClose:close}),
+    modal&&modal.t==="editLead"   &&h(LeadForm,{initial:modal.lead,onSave:l=>saveLead({...modal.lead,...l}),onClose:close}),
+    modal&&modal.t==="newExpense" &&h(ExpenseForm,{onSave:addExpense,onClose:close}),
+    modal&&modal.t==="editExpense"&&h(ExpenseForm,{initial:modal.expense,onSave:ex=>saveExpense({...modal.expense,...ex}),onClose:close}),
+    modal&&modal.t==="inv"        &&h(InvoiceModal,{job:modal.job,client:modal.client,isReceipt:invReceipt,onClose:close,onSwitch:()=>setInvReceipt(r=>!r)}),
+    confirm&&h(ConfirmModal,{msg:confirm.msg,onConfirm:confirm.onConfirm,onClose:()=>setConfirm(null)})
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(h(App));
+</script>
+</body>
+</html>
